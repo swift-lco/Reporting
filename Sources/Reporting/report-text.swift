@@ -169,6 +169,19 @@ public enum ReportMarkdown {
             let rule = "|" + header.map { _ in " --- " }.joined(separator: "|") + "|"
             let body = rows.map { "| " + $0.map { cell(markdown($0)) }.joined(separator: " | ") + " |" }
             return ([head, rule] + body).joined(separator: "\n")
+        case .heading(let level, _, let content):
+            return String(repeating: "#", count: StructuredContentFallback.headingLevel(level)) + " " + content.map(inline).joined()
+        case .image(_, let alt):
+            return indent + "*" + inline(alt) + "*"
+        case .definitions(let definitions):
+            return definitions.map { definition in
+                indent + "**" + definition.term.map(inline).joined() + "**\n"
+                    + markdown(definition.description, indent: indent + "  ")
+            }.joined(separator: "\n\n")
+        case .listing:
+            return ""
+        case .native(_, _, let fallback):
+            return markdown(fallback, indent: indent)
         }
     }
 
@@ -178,6 +191,13 @@ public enum ReportMarkdown {
         case .code(let code): return "`\(code)`"
         case .emphasis(let inner): return "*" + inner.map(inline).joined() + "*"
         case .strong(let inner): return "**" + inner.map(inline).joined() + "**"
+        case .link(let target, let inner):
+            let text = inner.map(inline).joined()
+            return StructuredContentFallback.url(target).map { "[\(text)](\($0))" } ?? text
+        case .citation(let key, let locators):
+            return StructuredContentFallback.citation(key: key, locators: locators)
+        case .footnote(let content):
+            return " (" + inline(markdown(content)) + ")"
         }
     }
 

@@ -181,6 +181,20 @@ public enum ReportHTML {
             let head = header.map { "<th>\(html($0))</th>" }.joined()
             let body = rows.map { "<tr>" + $0.map { "<td>\(html($0))</td>" }.joined() + "</tr>" }.joined()
             return "<table><thead><tr>\(head)</tr></thead><tbody>\(body)</tbody></table>"
+        case .heading(let level, let anchor, let content):
+            let tag = "h\(StructuredContentFallback.headingLevel(level))"
+            let id = anchor.map { " id=\"\(escape($0.rawValue))\"" } ?? ""
+            return "<\(tag)\(id)>" + content.map(inline).joined() + "</\(tag)>"
+        case .image(_, let alt):
+            return "<p><em>\(escape(alt))</em></p>"
+        case .definitions(let definitions):
+            return "<dl>" + definitions.map {
+                "<dt>" + $0.term.map(inline).joined() + "</dt><dd>" + html($0.description) + "</dd>"
+            }.joined() + "</dl>"
+        case .listing:
+            return ""
+        case .native(_, _, let fallback):
+            return html(fallback)
         }
     }
 
@@ -190,6 +204,13 @@ public enum ReportHTML {
         case .code(let code): return "<code>\(escape(code))</code>"
         case .emphasis(let inner): return "<em>" + inner.map(inline).joined() + "</em>"
         case .strong(let inner): return "<strong>" + inner.map(inline).joined() + "</strong>"
+        case .link(let target, let inner):
+            let text = inner.map(inline).joined()
+            return StructuredContentFallback.url(target).map { "<a href=\"\(escape($0))\">\(text)</a>" } ?? text
+        case .citation(let key, let locators):
+            return escape(StructuredContentFallback.citation(key: key, locators: locators))
+        case .footnote(let content):
+            return " (" + escape(ReportMarkdown.inline(ReportMarkdown.markdown(content))) + ")"
         }
     }
 
