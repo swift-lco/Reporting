@@ -13,7 +13,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/swift-dsl/DSL.git", branch: "master"),
-        .package(url: "https://github.com/leviouwendijk/Search.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/Search.git", branch: "master"),
         .package(url: "https://github.com/swift-tooling/Testing.git", branch: "master"),
         .package(path: ".."),
     ],
