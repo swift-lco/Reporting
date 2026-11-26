@@ -68,7 +68,16 @@ enum ReportText {
 
 /// Markdown for pasting into notes, issues or mail.
 public enum ReportMarkdown {
-    public static func render(_ document: ReportDocument) -> String {
+    public static let capabilities = RenderCapabilities.markdown
+
+    /// `resolver` supplies URLs for page and asset links; without one they
+    /// render as text.
+    public static func render(
+        _ document: ReportDocument,
+        resolver: some StructuredContentURLResolving = StructuredContentURLTable()
+    ) -> String {
+        let writer = MarkdownWriter(resolver: resolver)
+        func markdown(_ content: StructuredContent) -> String { writer.markdown(content) }
         var datasets: [String: ReportDataset] = [:]
         for dataset in document.datasets { datasets[dataset.id] = dataset }
         var sections = ["# " + inline(document.title)]
@@ -143,61 +152,111 @@ public enum ReportMarkdown {
         return lines.joined(separator: "\n")
     }
 
-    static func markdown(_ content: StructuredContent, indent: String = "") -> String {
-        switch content {
-        case .collection(let items):
-            return items.map { markdown($0, indent: indent) }.joined(separator: "\n\n")
-        case .paragraph(let inlines):
-            return indent + inlines.map(inline).joined()
-        case .code(let language, let source):
-            return "```\(language ?? "")\n\(source)\n```"
-        case .quote(let inner):
-            return markdown(inner).split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n")
-        case .list(let style, let items):
-            return items.enumerated().map { index, item in
-                let marker = style == .ordered ? "\(index + 1). " : "- "
-                let body = markdown(item, indent: "").split(separator: "\n", omittingEmptySubsequences: false)
-                return indent + marker + body.enumerated().map { line, text in
-                    line == 0 ? String(text) : indent + "  " + text
-                }.joined(separator: "\n")
-            }.joined(separator: "\n")
-        case .group(_, let title, let inner):
-            let heading = title.map { "**" + $0.map(inline).joined() + "**\n\n" } ?? ""
-            return heading + markdown(inner, indent: indent)
-        case .table(let header, let rows):
-            let head = "| " + header.map { cell(markdown($0)) }.joined(separator: " | ") + " |"
-            let rule = "|" + header.map { _ in " --- " }.joined(separator: "|") + "|"
-            let body = rows.map { "| " + $0.map { cell(markdown($0)) }.joined(separator: " | ") + " |" }
-            return ([head, rule] + body).joined(separator: "\n")
-        case .heading(let level, _, let content):
-            return String(repeating: "#", count: StructuredContentFallback.headingLevel(level)) + " " + content.map(inline).joined()
-        case .image(_, let alt):
-            return indent + "*" + inline(alt) + "*"
-        case .definitions(let definitions):
-            return definitions.map { definition in
-                indent + "**" + definition.term.map(inline).joined() + "**\n"
-                    + markdown(definition.description, indent: indent + "  ")
-            }.joined(separator: "\n\n")
-        case .listing:
-            return ""
-        case .native(_, _, let fallback):
-            return markdown(fallback, indent: indent)
-        }
+    static func markdown(
+        _ content: StructuredContent,
+        indent: String = "",
+        resolver: some StructuredContentURLResolving = StructuredContentURLTable()
+    ) -> String {
+        MarkdownWriter(resolver: resolver).markdown(content, indent: indent)
     }
 
-    static func inline(_ value: StructuredContent.Inline) -> String {
-        switch value {
-        case .text(let text): return inline(text)
-        case .code(let code): return "`\(code)`"
-        case .emphasis(let inner): return "*" + inner.map(inline).joined() + "*"
-        case .strong(let inner): return "**" + inner.map(inline).joined() + "**"
-        case .link(let target, let inner):
-            let text = inner.map(inline).joined()
-            return StructuredContentFallback.url(target).map { "[\(text)](\($0))" } ?? text
-        case .citation(let key, let locators):
-            return StructuredContentFallback.citation(key: key, locators: locators)
-        case .footnote(let content):
-            return " (" + inline(markdown(content)) + ")"
+    struct MarkdownWriter {
+        let resolver: any StructuredContentURLResolving
+        let capabilities = ReportMarkdown.capabilities
+
+        func markdown(_ content: StructuredContent, indent: String = "") -> String {
+            switch content {
+            case .collection(let items):
+                return items.map { markdown($0, indent: indent) }.joined(separator: "\n\n")
+            case .paragraph(let inlines):
+                return indent + inline(inlines)
+            case .code(let language, let source):
+                return "```\(language ?? "")\n\(source)\n```"
+            case .quote(let inner, let attribution):
+                let source = attribution.map { "\n\n— " + inline($0) } ?? ""
+                return quoted(markdown(inner) + source)
+            case .list(let style, let items):
+                return items.enumerated().map { index, item in
+                    let marker = style == .ordered ? "\(index + 1). " : "- "
+                    let body = markdown(item, indent: "").split(separator: "\n", omittingEmptySubsequences: false)
+                    return indent + marker + body.enumerated().map { line, text in
+                        line == 0 ? String(text) : indent + "  " + text
+                    }.joined(separator: "\n")
+                }.joined(separator: "\n")
+            case .group(_, let title, let inner):
+                let heading = title.map { "**" + inline($0) + "**\n\n" } ?? ""
+                return heading + markdown(inner, indent: indent)
+            case .table(let header, let rows):
+                let head = "| " + header.map { cell(markdown($0)) }.joined(separator: " | ") + " |"
+                let rule = "|" + header.map { _ in " --- " }.joined(separator: "|") + "|"
+                let body = rows.map { "| " + $0.map { cell(markdown($0)) }.joined(separator: " | ") + " |" }
+                return ([head, rule] + body).joined(separator: "\n")
+            case .heading(let level, _, let content):
+                return String(repeating: "#", count: StructuredContentFallback.headingLevel(level)) + " " + inline(content)
+            case .image(let source, let alt):
+                return indent + image(source, alt: alt)
+            case .figure(_, let content, let caption):
+                let body = markdown(content, indent: indent)
+                return caption.map { body + "\n\n" + indent + "*" + inline($0) + "*" } ?? body
+            case .verse(let lines):
+                return lines.map { indent + verseLine($0) }.joined(separator: "  \n")
+            case .rule:
+                return "* * *"
+            case .definitions(let definitions):
+                return definitions.map { definition in
+                    indent + "**" + inline(definition.term) + "**\n"
+                        + markdown(definition.description, indent: indent + "  ")
+                }.joined(separator: "\n\n")
+            case .listing:
+                return ""
+            case .native(_, _, let fallback):
+                return markdown(fallback, indent: indent)
+            }
+        }
+
+        func inline(_ values: [StructuredContent.Inline]) -> String {
+            values.map(inline).joined()
+        }
+
+        func inline(_ value: StructuredContent.Inline) -> String {
+            switch value {
+            case .text(let text): return ReportMarkdown.inline(text)
+            case .code(let code): return "`\(code)`"
+            case .emphasis(let inner): return "*" + inline(inner) + "*"
+            case .strong(let inner): return "**" + inline(inner) + "**"
+            case .link(let target, let inner):
+                let text = inline(inner)
+                switch capabilities.link(target, content: inner, resolver: resolver) {
+                case .hyperlink(let url): return "[\(text)](\(url))"
+                case .textWithURL(let url): return "\(text) (\(url))"
+                case .text: return text
+                }
+            case .citation(let key, let locators):
+                return StructuredContentFallback.citation(key: key, locators: locators)
+            case .footnote(let content):
+                return " (" + ReportMarkdown.inline(content.plainText) + ")"
+            }
+        }
+
+        func image(_ source: StructuredContent.ImageSource, alt: String) -> String {
+            switch capabilities.image(source, resolver: resolver) {
+            case .image(let url): return "![\(ReportMarkdown.inline(alt))](\(url))"
+            case .link(let url): return "[\(ReportMarkdown.inline(alt))](\(url))"
+            case .alt: return "*" + ReportMarkdown.inline(alt) + "*"
+            }
+        }
+
+        /// Leading spaces survive as no-break spaces; Markdown drops plain ones.
+        func verseLine(_ line: [StructuredContent.Inline]) -> String {
+            let text = inline(line)
+            let lead = text.prefix { $0 == " " }
+            return String(repeating: "\u{00A0}", count: lead.count) + text.dropFirst(lead.count)
+        }
+
+        func quoted(_ text: String) -> String {
+            text.split(separator: "\n", omittingEmptySubsequences: false)
+                .map { $0.isEmpty ? ">" : "> " + $0 }
+                .joined(separator: "\n")
         }
     }
 

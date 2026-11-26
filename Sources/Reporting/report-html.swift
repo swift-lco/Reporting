@@ -5,7 +5,17 @@ import Search
 /// A self-contained HTML page for a report: readable in a browser and
 /// printable to A4 (WeasyPrint or a browser's print) without scripts.
 public enum ReportHTML {
-    public static func render(_ document: ReportDocument, generated: Date = Date()) -> String {
+    public static let capabilities = RenderCapabilities.staticHTML
+
+    /// `resolver` supplies URLs for page and asset links and images; without
+    /// one they render as text.
+    public static func render(
+        _ document: ReportDocument,
+        generated: Date = Date(),
+        resolver: some StructuredContentURLResolving = StructuredContentURLTable()
+    ) -> String {
+        let writer = HTMLWriter(resolver: resolver)
+        func html(_ content: StructuredContent) -> String { writer.html(content) }
         var datasets: [String: ReportDataset] = [:]
         for dataset in document.datasets { datasets[dataset.id] = dataset }
         var body: [String] = ["<h1>\(escape(document.title))</h1>"]
@@ -162,55 +172,99 @@ public enum ReportHTML {
         """
     }
 
-    static func html(_ content: StructuredContent) -> String {
-        switch content {
-        case .collection(let items):
-            return items.map(html).joined()
-        case .paragraph(let inlines):
-            return "<p>" + inlines.map(inline).joined() + "</p>"
-        case .code(_, let source):
-            return "<pre><code>\(escape(source))</code></pre>"
-        case .quote(let inner):
-            return "<blockquote>\(html(inner))</blockquote>"
-        case .list(let style, let items):
-            let tag = style == .ordered ? "ol" : "ul"
-            return "<\(tag)>" + items.map { "<li>\(html($0))</li>" }.joined() + "</\(tag)>"
-        case .group(_, let title, let inner):
-            return (title.map { "<h3>" + $0.map(inline).joined() + "</h3>" } ?? "") + html(inner)
-        case .table(let header, let rows):
-            let head = header.map { "<th>\(html($0))</th>" }.joined()
-            let body = rows.map { "<tr>" + $0.map { "<td>\(html($0))</td>" }.joined() + "</tr>" }.joined()
-            return "<table><thead><tr>\(head)</tr></thead><tbody>\(body)</tbody></table>"
-        case .heading(let level, let anchor, let content):
-            let tag = "h\(StructuredContentFallback.headingLevel(level))"
-            let id = anchor.map { " id=\"\(escape($0.rawValue))\"" } ?? ""
-            return "<\(tag)\(id)>" + content.map(inline).joined() + "</\(tag)>"
-        case .image(_, let alt):
-            return "<p><em>\(escape(alt))</em></p>"
-        case .definitions(let definitions):
-            return "<dl>" + definitions.map {
-                "<dt>" + $0.term.map(inline).joined() + "</dt><dd>" + html($0.description) + "</dd>"
-            }.joined() + "</dl>"
-        case .listing:
-            return ""
-        case .native(_, _, let fallback):
-            return html(fallback)
-        }
-    }
+    struct HTMLWriter {
+        let resolver: any StructuredContentURLResolving
+        let capabilities = ReportHTML.capabilities
 
-    static func inline(_ value: StructuredContent.Inline) -> String {
-        switch value {
-        case .text(let text): return escape(text)
-        case .code(let code): return "<code>\(escape(code))</code>"
-        case .emphasis(let inner): return "<em>" + inner.map(inline).joined() + "</em>"
-        case .strong(let inner): return "<strong>" + inner.map(inline).joined() + "</strong>"
-        case .link(let target, let inner):
-            let text = inner.map(inline).joined()
-            return StructuredContentFallback.url(target).map { "<a href=\"\(escape($0))\">\(text)</a>" } ?? text
-        case .citation(let key, let locators):
-            return escape(StructuredContentFallback.citation(key: key, locators: locators))
-        case .footnote(let content):
-            return " (" + escape(ReportMarkdown.inline(ReportMarkdown.markdown(content))) + ")"
+        func html(_ content: StructuredContent) -> String {
+            switch content {
+            case .collection(let items):
+                return items.map(html).joined()
+            case .paragraph(let inlines):
+                return "<p>" + inline(inlines) + "</p>"
+            case .code(_, let source):
+                return "<pre><code>\(escape(source))</code></pre>"
+            case .quote(let inner, let attribution):
+                let quote = "<blockquote>\(html(inner))</blockquote>"
+                guard let attribution else { return quote }
+                return "<figure class=\"quote\">\(quote)<figcaption>— \(inline(attribution))</figcaption></figure>"
+            case .list(let style, let items):
+                let tag = style == .ordered ? "ol" : "ul"
+                return "<\(tag)>" + items.map { "<li>\(html($0))</li>" }.joined() + "</\(tag)>"
+            case .group(_, let title, let inner):
+                return (title.map { "<h3>" + inline($0) + "</h3>" } ?? "") + html(inner)
+            case .table(let header, let rows):
+                let head = header.map { "<th>\(html($0))</th>" }.joined()
+                let body = rows.map { "<tr>" + $0.map { "<td>\(html($0))</td>" }.joined() + "</tr>" }.joined()
+                return "<table><thead><tr>\(head)</tr></thead><tbody>\(body)</tbody></table>"
+            case .heading(let level, let anchor, let content):
+                let tag = "h\(StructuredContentFallback.headingLevel(level))"
+                return "<\(tag)\(id(anchor))>" + inline(content) + "</\(tag)>"
+            case .image(let source, let alt):
+                return "<p>" + image(source, alt: alt) + "</p>"
+            case .figure(let anchor, let content, let caption):
+                let caption = caption.map { "<figcaption>" + inline($0) + "</figcaption>" } ?? ""
+                return "<figure\(id(anchor))>" + html(content) + caption + "</figure>"
+            case .verse(let lines):
+                return "<p class=\"verse\">" + lines.map(verseLine).joined(separator: "<br>") + "</p>"
+            case .rule:
+                return "<hr>"
+            case .definitions(let definitions):
+                return "<dl>" + definitions.map {
+                    "<dt>" + inline($0.term) + "</dt><dd>" + html($0.description) + "</dd>"
+                }.joined() + "</dl>"
+            case .listing:
+                return ""
+            case .native(_, _, let fallback):
+                return html(fallback)
+            }
+        }
+
+        func inline(_ values: [StructuredContent.Inline]) -> String {
+            values.map(inline).joined()
+        }
+
+        func inline(_ value: StructuredContent.Inline) -> String {
+            switch value {
+            case .text(let text): return escape(text)
+            case .code(let code): return "<code>\(escape(code))</code>"
+            case .emphasis(let inner): return "<em>" + inline(inner) + "</em>"
+            case .strong(let inner): return "<strong>" + inline(inner) + "</strong>"
+            case .link(let target, let inner):
+                let text = inline(inner)
+                switch capabilities.link(target, content: inner, resolver: resolver) {
+                case .hyperlink(let url): return "<a href=\"\(escape(url))\">\(text)</a>"
+                case .textWithURL(let url): return "\(text) (\(escape(url)))"
+                case .text: return text
+                }
+            case .citation(let key, let locators):
+                return escape(StructuredContentFallback.citation(key: key, locators: locators))
+            case .footnote(let content):
+                return " (" + escape(content.plainText) + ")"
+            }
+        }
+
+        func image(_ source: StructuredContent.ImageSource, alt: String) -> String {
+            switch capabilities.image(source, resolver: resolver) {
+            case .image(let url): return "<img src=\"\(escape(url))\" alt=\"\(escape(alt))\">"
+            case .link(let url): return "<a href=\"\(escape(url))\">\(escape(alt))</a>"
+            case .alt: return "<em>\(escape(alt))</em>"
+            }
+        }
+
+        /// Leading spaces are kept as no-break spaces.
+        func verseLine(_ line: [StructuredContent.Inline]) -> String {
+            let text = inline(line)
+            let lead = text.prefix { $0 == " " }
+            return String(repeating: "&nbsp;", count: lead.count) + text.dropFirst(lead.count)
+        }
+
+        func id(_ anchor: StructuredContent.AnchorKey?) -> String {
+            anchor.map { " id=\"\(escape($0.rawValue))\"" } ?? ""
+        }
+
+        func escape(_ text: String) -> String {
+            ReportHTML.escape(text)
         }
     }
 
@@ -270,6 +324,8 @@ public enum ReportHTML {
     .spans ul { list-style: none; margin: 2px 0; padding: 0; }
     pre { background: var(--wash); padding: 10px; white-space: pre-wrap; }
     blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid var(--rule); color: var(--muted); }
+    figure { margin: 12px 0; } figure.quote blockquote { margin: 0; } figcaption { color: var(--muted); font-size: 12px; }
+    img { max-width: 100%; } hr { border: 0; border-top: 1px solid var(--rule); margin: 16px 0; }
     footer { margin-top: 32px; font-size: 12px; color: var(--muted); }
     @media screen and (max-width: 560px) { .axis, .lane { grid-template-columns: 84px 1fr; } .spans { columns: 1; } }
     """

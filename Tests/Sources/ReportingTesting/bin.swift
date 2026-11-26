@@ -295,5 +295,56 @@ enum ReportingTestSuite {
             try Expect.true(html.contains("class=\"event update\""), "HTML card tone")
             try Expect.true(html.contains("<dt>client</dt><dd>1042</dd>"), "HTML details")
         }
+
+        Test("semantic-content-resolves-and-degrades") {
+            let page = StructuredContent.PageKey(rawValue: "guide")
+            let asset = StructuredContent.AssetKey(rawValue: "wordmark")
+            let resolver = StructuredContentURLTable(
+                pages: [page: "/guide"],
+                assets: [asset: "/assets/wordmark.svg"]
+            )
+            let content = StructuredContent.collection([
+                .paragraph([
+                    .link(target: .page(page, anchor: .init(rawValue: "setup")), content: [.text("Guide")]),
+                    .text(" and "),
+                    .link(target: .page(.init(rawValue: "missing"), anchor: nil), content: [.text("missing")]),
+                ]),
+                .figure(
+                    anchor: .init(rawValue: "mark"),
+                    content: .image(source: .asset(asset), alt: "Wordmark"),
+                    caption: [.text("The wordmark")]
+                ),
+                .quote(.paragraph([.text("Attention is prayer.")]), attribution: [.text("Simone Weil")]),
+                .verse([[.text("first line")], [.text("    indented")]]),
+                .rule,
+            ])
+            let document = try ReportDocument(title: "Semantic", datasets: [], blocks: [.narrative(content)])
+
+            let markdown = ReportMarkdown.render(document, resolver: resolver)
+            try Expect.true(markdown.contains("[Guide](/guide#setup)"), "Markdown page link resolves with anchor")
+            try Expect.true(markdown.contains(" and missing"), "Unresolved page link is its text")
+            try Expect.true(markdown.contains("![Wordmark](/assets/wordmark.svg)\n\n*The wordmark*"), "Markdown figure with caption")
+            try Expect.true(markdown.contains("> — Simone Weil"), "Markdown quote attribution")
+            try Expect.true(markdown.contains("first line  \n\u{00A0}\u{00A0}\u{00A0}\u{00A0}indented"), "Verse keeps breaks and indentation")
+            try Expect.true(markdown.contains("* * *"), "Markdown rule")
+            try Expect.true(ReportMarkdown.render(document).contains("*Wordmark*"), "Without a resolver an asset image is its alt text")
+
+            let html = ReportHTML.render(document, resolver: resolver)
+            try Expect.true(html.contains("<a href=\"/guide#setup\">Guide</a>"), "HTML page link")
+            try Expect.true(html.contains("<figure id=\"mark\"><p><img src=\"/assets/wordmark.svg\" alt=\"Wordmark\"></p><figcaption>The wordmark</figcaption></figure>"), "HTML figure")
+            try Expect.true(html.contains("<figcaption>— Simone Weil</figcaption>"), "HTML quote attribution")
+            try Expect.true(html.contains("first line<br>&nbsp;&nbsp;&nbsp;&nbsp;indented"), "HTML verse")
+            try Expect.true(html.contains("<hr>"), "HTML rule")
+
+            let plain = RenderCapabilities.plainText
+            let url = StructuredContent.LinkTarget.external("https://example.com")
+            try Expect.equal(plain.link(url, content: [.text("site")], resolver: resolver), .textWithURL(url: "https://example.com"), "Without hyperlinks the URL is shown")
+            try Expect.equal(plain.link(url, content: [.text("https://example.com")], resolver: resolver), .text, "A URL the text spells out isn't repeated")
+            try Expect.equal(plain.link(.anchor(.init(rawValue: "a")), content: [.text("above")], resolver: resolver), .text, "Anchors drop without hyperlinks")
+            try Expect.equal(plain.image(.asset(asset), resolver: resolver), .alt, "Plain text shows alt")
+            var linksOnly = plain
+            linksOnly.hyperlinks = true
+            try Expect.equal(linksOnly.image(.asset(asset), resolver: resolver), .link(url: "/assets/wordmark.svg"), "Hyperlinks without images link the alt text")
+        }
     }
 }
