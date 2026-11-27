@@ -346,5 +346,42 @@ enum ReportingTestSuite {
             linksOnly.hyperlinks = true
             try Expect.equal(linksOnly.image(.asset(asset), resolver: resolver), .link(url: "/assets/wordmark.svg"), "Hyperlinks without images link the alt text")
         }
+
+        Test("document-enumerations-number-and-list") {
+            let ader = StructuredContent.CitationKey(rawValue: "ader2019")
+            let lindsay = StructuredContent.CitationKey(rawValue: "lindsay2000")
+            let content = StructuredContent.collection([
+                .listing(.contents),
+                .heading(level: 1, anchor: nil, content: [.text("Why it fails")]),
+                .prose("Punishment rarely helps \(cite: ader, at: .init(.page, "12")) and generalises poorly \(cite: lindsay).\(note: "Seen in shelters.")"),
+                .heading(level: 2, anchor: nil, content: [.text("Why it fails")]),
+                .prose("Again \(cite: ader, at: .init(.page, "12")) and \(cite: ader)."),
+                .figure(anchor: nil, content: .paragraph([.text("chart")]), caption: [.text("Outcomes")]),
+                .listing(.bibliography),
+            ])
+            let resolved = StructuredContentEnumerations.resolve(content)
+            let tables = resolved.enumerations
+
+            try Expect.equal(tables.citations.entries.map(\.key), [ader, lindsay], "References in order of first appearance")
+            try Expect.equal(tables.citations.entry(ader)?.occurrences, [1, 4, 5], "Each occurrence numbered on the shared counter")
+            try Expect.equal(tables.footnotes.map(\.number), [3], "Footnotes share the counter")
+            try Expect.equal(tables.citationUses[ader], [.init(pointers: [1, 4], locators: [.init(.page, "12")])], "Locator uses grouped")
+            try Expect.equal(tables.headings.map(\.anchor.rawValue), ["why-it-fails", "why-it-fails-2"], "Heading anchors are unique slugs")
+            try Expect.equal(tables.headings.map(\.number), [[1], [1, 1]], "Section numbers")
+            try Expect.equal(tables.figures.map(\.anchor.rawValue), ["figure-1"], "Figure anchors")
+
+            let document = try ReportDocument(title: "Enumerated", datasets: [], blocks: [.narrative(resolved.content)])
+            let markdown = ReportMarkdown.render(document)
+            try Expect.true(markdown.hasPrefix("# Enumerated\n\n- [Why it fails](#why-it-fails)\n  - [Why it fails](#why-it-fails-2)"), "Contents before its headings")
+            try Expect.true(markdown.contains("helps [1] and generalises poorly [2].[3]"), "Marks numbered in tree order")
+            try Expect.true(markdown.contains("*Figure 1. Outcomes*"), "Figure label")
+            try Expect.true(markdown.contains("[1, 4, 5] ader2019 (p. 12 [1, 4])"), "Bibliography entry with pointers and uses")
+            try Expect.true(markdown.contains("[3] Seen in shelters."), "Footnotes appended when no listing")
+
+            let html = ReportHTML.render(document)
+            try Expect.true(html.contains("<sup class=\"note-ref\"><a href=\"#ref-ader2019\">1</a></sup>"), "HTML note reference")
+            try Expect.true(html.contains("<li id=\"ref-lindsay2000\"><span class=\"note-label\">[2]</span> lindsay2000</li>"), "HTML bibliography entry")
+            try Expect.true(html.contains("<a href=\"#why-it-fails-2\">Why it fails</a>"), "HTML contents links")
+        }
     }
 }

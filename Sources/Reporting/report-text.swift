@@ -178,7 +178,7 @@ public enum ReportMarkdown {
             case .list(let style, let items):
                 return items.enumerated().map { index, item in
                     let marker = style == .ordered ? "\(index + 1). " : "- "
-                    let body = markdown(item, indent: "").split(separator: "\n", omittingEmptySubsequences: false)
+                    let body = listItem(item).split(separator: "\n", omittingEmptySubsequences: false)
                     return indent + marker + body.enumerated().map { line, text in
                         line == 0 ? String(text) : indent + "  " + text
                     }.joined(separator: "\n")
@@ -209,9 +209,30 @@ public enum ReportMarkdown {
                 }.joined(separator: "\n\n")
             case .listing:
                 return ""
+            case .notes(let notes):
+                return notes.map { note in
+                    let uses = note.uses.isEmpty ? "" : " (" + note.uses.map(\.rendered).joined(separator: "; ") + ")"
+                    return indent + note.label + " " + markdown(note.content) + uses
+                }.joined(separator: "\n\n")
             case .native(_, _, let fallback):
                 return markdown(fallback, indent: indent)
             }
+        }
+
+        /// A sub-list follows its item's text directly (a tight list).
+        func listItem(_ item: StructuredContent) -> String {
+            guard case .collection(let children) = item else {
+                return markdown(item, indent: "")
+            }
+
+            var result = ""
+            for (index, child) in children.enumerated() {
+                if index > 0 {
+                    if case .list = child { result += "\n" } else { result += "\n\n" }
+                }
+                result += markdown(child, indent: "")
+            }
+            return result
         }
 
         func inline(_ values: [StructuredContent.Inline]) -> String {
@@ -235,6 +256,8 @@ public enum ReportMarkdown {
                 return StructuredContentFallback.citation(key: key, locators: locators)
             case .footnote(let content):
                 return " (" + ReportMarkdown.inline(content.plainText) + ")"
+            case .noteReference(let number, _):
+                return "[\(number)]"
             }
         }
 

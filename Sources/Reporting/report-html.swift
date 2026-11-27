@@ -215,6 +215,17 @@ public enum ReportHTML {
                 }.joined() + "</dl>"
             case .listing:
                 return ""
+            case .notes(let notes):
+                return "<ul class=\"notes\">" + notes.map { note in
+                    let uses = note.uses.isEmpty ? "" : "<span class=\"note-uses\">" + escape(note.uses.map(\.rendered).joined(separator: "; ")) + "</span>"
+                    let body: String
+                    if case .paragraph(let inlines) = note.content {
+                        body = " " + inline(inlines)
+                    } else {
+                        body = html(note.content)
+                    }
+                    return "<li id=\"\(escape(note.anchor.rawValue))\"><span class=\"note-label\">\(escape(note.label))</span>" + body + uses + "</li>"
+                }.joined() + "</ul>"
             case .native(_, _, let fallback):
                 return html(fallback)
             }
@@ -241,6 +252,8 @@ public enum ReportHTML {
                 return escape(StructuredContentFallback.citation(key: key, locators: locators))
             case .footnote(let content):
                 return " (" + escape(content.plainText) + ")"
+            case .noteReference(let number, let anchor):
+                return "<sup class=\"note-ref\"><a href=\"#\(escape(anchor.rawValue))\">\(number)</a></sup>"
             }
         }
 
@@ -325,6 +338,7 @@ public enum ReportHTML {
     pre { background: var(--wash); padding: 10px; white-space: pre-wrap; }
     blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid var(--rule); color: var(--muted); }
     figure { margin: 12px 0; } figure.quote blockquote { margin: 0; } figcaption { color: var(--muted); font-size: 12px; }
+    .notes { list-style: none; padding-left: 0; } .notes li { margin: 4px 0; } .note-label { color: var(--muted); margin-right: 6px; } .note-uses { color: var(--muted); font-size: 12px; }
     img { max-width: 100%; } hr { border: 0; border-top: 1px solid var(--rule); margin: 16px 0; }
     footer { margin-top: 32px; font-size: 12px; color: var(--muted); }
     @media screen and (max-width: 560px) { .axis, .lane { grid-template-columns: 84px 1fr; } .spans { columns: 1; } }
