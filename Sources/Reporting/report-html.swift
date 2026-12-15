@@ -244,7 +244,11 @@ public enum ReportHTML {
             case .link(let target, let inner):
                 let text = inline(inner)
                 switch capabilities.link(target, content: inner, resolver: resolver) {
-                case .hyperlink(let url): return "<a href=\"\(escape(url))\">\(text)</a>"
+                case .hyperlink(let url):
+                    guard ReportHTMLURL.allowsLink(url) else {
+                        return text
+                    }
+                    return "<a href=\"\(escape(url))\">\(text)</a>"
                 case .textWithURL(let url): return "\(text) (\(escape(url)))"
                 case .text: return text
                 }
@@ -259,8 +263,16 @@ public enum ReportHTML {
 
         func image(_ source: StructuredContent.ImageSource, alt: String) -> String {
             switch capabilities.image(source, resolver: resolver) {
-            case .image(let url): return "<img src=\"\(escape(url))\" alt=\"\(escape(alt))\">"
-            case .link(let url): return "<a href=\"\(escape(url))\">\(escape(alt))</a>"
+            case .image(let url):
+                guard ReportHTMLURL.allowsImage(url) else {
+                    return "<em>\(escape(alt))</em>"
+                }
+                return "<img src=\"\(escape(url))\" alt=\"\(escape(alt))\">"
+            case .link(let url):
+                guard ReportHTMLURL.allowsLink(url) else {
+                    return "<em>\(escape(alt))</em>"
+                }
+                return "<a href=\"\(escape(url))\">\(escape(alt))</a>"
             case .alt: return "<em>\(escape(alt))</em>"
             }
         }
@@ -343,4 +355,71 @@ public enum ReportHTML {
     footer { margin-top: 32px; font-size: 12px; color: var(--muted); }
     @media screen and (max-width: 560px) { .axis, .lane { grid-template-columns: 84px 1fr; } .spans { columns: 1; } }
     """
+}
+
+/// Which URLs an exported report may turn into a live link or image. Report
+/// text can come from a model that read untrusted mail or pages, so a
+/// `javascript:` (or `vbscript:`, `data:text/html`, `file:`) target must not
+/// become an `href`. Schemes are read the way a browser reads them: tabs and
+/// newlines inside are ignored, and leading whitespace and controls dropped.
+enum ReportHTMLURL {
+    static let linkSchemes: Set<String> = ["http", "https", "mailto"]
+    static let imageSchemes: Set<String> = ["http", "https"]
+
+    /// `http`, `https`, `mailto`, a fragment, or a relative reference.
+    static func allowsLink(
+        _ url: String
+    ) -> Bool {
+        guard let scheme = scheme(of: url) else {
+            return true
+        }
+        return linkSchemes.contains(scheme)
+    }
+
+    /// `http`, `https`, a relative reference, or an embedded `data:image/`.
+    static func allowsImage(
+        _ url: String
+    ) -> Bool {
+        guard let scheme = scheme(of: url) else {
+            return true
+        }
+        if scheme == "data" {
+            return normalized(url).lowercased().hasPrefix("data:image/")
+        }
+        return imageSchemes.contains(scheme)
+    }
+
+    /// The scheme as a browser would read it, lowercased; nil for a relative
+    /// reference or a fragment.
+    static func scheme(
+        of url: String
+    ) -> String? {
+        let text = normalized(url)
+
+        for character in text {
+            switch character {
+            case ":":
+                let scheme = String(text.prefix { $0 != ":" }).lowercased()
+                return scheme
+            case "/", "?", "#":
+                return nil
+            default:
+                continue
+            }
+        }
+
+        return nil
+    }
+
+    private static func normalized(
+        _ url: String
+    ) -> String {
+        let withoutBreaks = String(url.unicodeScalars.filter {
+            $0 != "\t" && $0 != "\n" && $0 != "\r"
+        }.map(Character.init))
+
+        return String(withoutBreaks.drop {
+            $0.unicodeScalars.allSatisfy { $0.value <= 0x20 }
+        })
+    }
 }

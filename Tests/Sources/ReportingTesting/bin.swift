@@ -347,6 +347,49 @@ enum ReportingTestSuite {
             try Expect.equal(linksOnly.image(.asset(asset), resolver: resolver), .link(url: "/assets/wordmark.svg"), "Hyperlinks without images link the alt text")
         }
 
+        // Security scan 2026-12-12, F26: report text the model wrote must not
+        // become a live script link in exported HTML.
+        Test("html-refuses-script-links-and-images") {
+            let hostile = [
+                "javascript:alert(1)",
+                "javascript://x%0aalert(1)",
+                " JaVa\tScRiPt:alert(1)",
+                "\u{01}javascript:alert(1)",
+                "vbscript:msgbox(1)",
+                "data:text/html,<script>alert(1)</script>",
+                "file:///etc/passwd",
+            ]
+            var inlines: [StructuredContent.Inline] = []
+            for (index, target) in hostile.enumerated() {
+                inlines.append(.link(target: .external(target), content: [.text("bad\(index)")]))
+            }
+            inlines += [
+                .link(target: .external("https://example.com"), content: [.text("web")]),
+                .link(target: .external("mailto:team@example.com"), content: [.text("mail")]),
+                .link(target: .external("docs/guide.html"), content: [.text("relative")]),
+            ]
+            let content = StructuredContent.collection([
+                .paragraph(inlines),
+                .figure(anchor: nil, content: .image(source: .external("javascript:alert(1)"), alt: "evil"), caption: []),
+                .figure(anchor: nil, content: .image(source: .external("https://example.com/a.png"), alt: "good"), caption: []),
+            ])
+            let document = try ReportDocument(title: "Links", datasets: [], blocks: [.narrative(content)])
+            let html = ReportHTML.render(document).lowercased()
+
+            for scheme in ["javascript", "vbscript", "data:text", "file:"] {
+                try Expect.false(html.contains("href=\"\(scheme)") || html.contains("src=\"\(scheme)"), "no live \(scheme) target")
+            }
+            try Expect.false(html.contains("href=\" java"), "no whitespace-prefixed script link")
+            for index in hostile.indices {
+                try Expect.true(html.contains("bad\(index)"), "refused link keeps its text \(index)")
+            }
+            try Expect.true(html.contains("<a href=\"https://example.com\">web</a>"), "https link kept")
+            try Expect.true(html.contains("<a href=\"mailto:team@example.com\">mail</a>"), "mailto link kept")
+            try Expect.true(html.contains("<a href=\"docs/guide.html\">relative</a>"), "relative link kept")
+            try Expect.true(html.contains("<img src=\"https://example.com/a.png\""), "https image kept")
+            try Expect.true(html.contains("<em>evil</em>"), "script image is its alt text")
+        }
+
         Test("document-enumerations-number-and-list") {
             let ader = StructuredContent.CitationKey(rawValue: "ader2019")
             let lindsay = StructuredContent.CitationKey(rawValue: "lindsay2000")
